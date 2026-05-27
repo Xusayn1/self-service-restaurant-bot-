@@ -74,7 +74,7 @@ class Product(Base):
     category_id = Column(Integer, ForeignKey("categories.id"), nullable=False)
     image_url = Column(String(255), nullable=True)          # rasm yo'li
     is_available = Column(Boolean, default=True)
-    stock_quantity = Column(Integer, default=100)           # ombordagi qoldiq
+    stock_quantity = Column(Integer, default=100)           # legacy: tayyor mahsulot sanog'i
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
@@ -85,7 +85,7 @@ class Order(Base):
     __tablename__ = "orders"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(BigInteger, ForeignKey("users.telegram_id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     table_id = Column(Integer, ForeignKey("tables.id"), nullable=False)
     status = Column(String(20), default=OrderStatus.PENDING.value)
     total_amount = Column(Float, default=0.0)
@@ -93,7 +93,7 @@ class Order(Base):
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
     notes = Column(Text, nullable=True)  # qo'shimcha izoh
 
-    user = relationship("User", back_populates="orders")
+    user = relationship("User", back_populates="orders", lazy="selectin")
     table = relationship("Table", foreign_keys=[table_id])
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
 
@@ -112,12 +112,26 @@ class OrderItem(Base):
     product = relationship("Product")
 
 
+class Ingredient(Base):
+    __tablename__ = "ingredients"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(150), nullable=False, unique=True)
+    quantity = Column(Float, default=0.0, nullable=False)
+    unit = Column(String(20), default="kg", nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, server_default=func.now())
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
+
+    history = relationship("IngredientHistory", back_populates="ingredient", cascade="all, delete-orphan")
+
+
 # ===================== Admin / Kitchen Log (ixtiyoriy) =====================
 class ActivityLog(Base):
     __tablename__ = "activity_logs"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(BigInteger, ForeignKey("users.telegram_id"))
+    user_id = Column(Integer, ForeignKey("users.id"))
     action = Column(String(100), nullable=False)   # "order_created", "status_changed" va h.k.
     details = Column(Text, nullable=True)
     created_at = Column(DateTime, server_default=func.now())
@@ -134,4 +148,17 @@ class StockHistory(Base):
     change_reason = Column(String(100), nullable=True)  # "manual_edit", "order_checkout", etc.
     created_at = Column(DateTime, server_default=func.now())
 
-    product = relationship("Product")
+    product = relationship("Product")
+
+
+class IngredientHistory(Base):
+    __tablename__ = "ingredient_history"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ingredient_id = Column(Integer, ForeignKey("ingredients.id"), nullable=False)
+    old_quantity = Column(Float, nullable=False)
+    new_quantity = Column(Float, nullable=False)
+    change_reason = Column(String(100), nullable=True)
+    created_at = Column(DateTime, server_default=func.now())
+
+    ingredient = relationship("Ingredient", back_populates="history")

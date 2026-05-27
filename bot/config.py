@@ -9,6 +9,18 @@ TOKEN = os.getenv("BOT_TOKEN")  # Loaded from .env
 # Dynamically parse Admin/Developer ID list from .env, falling back to 7088633429
 admin_ids_str = os.getenv("ADMIN_IDS", os.getenv("DEVELOPER_ID", "7088633429"))
 ADMIN_IDS = [int(x.strip()) for x in admin_ids_str.split(",") if x.strip().isdigit()]
+PRIMARY_ADMIN_ID = ADMIN_IDS[0] if ADMIN_IDS else None
+
+ADMIN_PHONE = os.getenv("ADMIN_PHONE", "").strip()
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").strip().lstrip("@")
+ADMIN_DISPLAY_NAME = os.getenv("ADMIN_DISPLAY_NAME", "Admin").strip()
+
+if ADMIN_USERNAME:
+    ADMIN_CHAT_LINK = f"https://t.me/{ADMIN_USERNAME}"
+elif PRIMARY_ADMIN_ID:
+    ADMIN_CHAT_LINK = f"tg://user?id={PRIMARY_ADMIN_ID}"
+else:
+    ADMIN_CHAT_LINK = None
 
 # Database URL configuration
 DATABASE_URL = os.getenv("DATABASE_URL")
