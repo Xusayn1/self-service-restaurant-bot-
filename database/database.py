@@ -1,4 +1,4 @@
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from .models import Base
 import os
 from dotenv import load_dotenv
@@ -15,8 +15,19 @@ if not DATABASE_URL:
     db_name = os.getenv("DB_NAME", "postgres")
     DATABASE_URL = f"postgresql+asyncpg://{db_user}:{db_pass}@{db_host}:{db_port}/{db_name}"
 
-engine = create_async_engine(DATABASE_URL, echo=False)
-AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+engine = create_async_engine(
+    DATABASE_URL,
+    echo=False,
+    pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+    connect_args={'timeout': 10}
+)
+AsyncSessionLocal = async_sessionmaker(
+    engine, 
+    expire_on_commit=False,
+    class_=AsyncSession
+)
 async_session = AsyncSessionLocal
 
 async def init_db():

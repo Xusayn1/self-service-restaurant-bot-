@@ -55,11 +55,13 @@ def get_phone_keyboard():
     return keyboard
 
 
-def get_table_keyboard(include_back: bool = False, back_callback: str = "back_to_settings"):
+def get_table_keyboard(include_back: bool = False, back_callback: str = "back_to_settings", occupied_table_numbers=None):
+    occupied_table_numbers = occupied_table_numbers or set()
     buttons = []
     row = []
     for table_number in range(1, 26):
-        row.append(InlineKeyboardButton(text=str(table_number), callback_data=f"table_{table_number}"))
+        text = f"🔴 {table_number}" if table_number in occupied_table_numbers else str(table_number)
+        row.append(InlineKeyboardButton(text=text, callback_data=f"table_{table_number}"))
         if len(row) == 5:
             buttons.append(row)
             row = []

@@ -114,6 +114,48 @@ async def update_order_status(session: AsyncSession, order_id: int, new_status: 
     await session.commit()
 
 
+async def process_payment_and_free_table(session: AsyncSession, order_id: int):
+    """Process payment: mark order as SERVED and free the table"""
+    order = await session.get(Order, order_id)
+    if not order:
+        return False
+    
+    # Mark order as served
+    order.status = OrderStatus.SERVED.value
+    order.updated_at = datetime.utcnow()
+    
+    # Free the table
+    if order.table_id:
+        table = await session.get(Table, order.table_id)
+        if table:
+            table.is_occupied = False
+            table.current_order_id = None
+    
+    await session.commit()
+    return True
+
+
+async def free_table(session: AsyncSession, table_id: int):
+    """Manually free a table"""
+    table = await session.get(Table, table_id)
+    if table:
+        table.is_occupied = False
+        table.current_order_id = None
+        await session.commit()
+        return True
+    return False
+
+
+async def occupy_table_manual(session: AsyncSession, table_id: int):
+    """Manually occupy a table"""
+    table = await session.get(Table, table_id)
+    if table:
+        table.is_occupied = True
+        await session.commit()
+        return True
+    return False
+
+
 async def seed_data(session: AsyncSession):
     """Seed initial categories and products for restaurant menu if empty"""
     # Check if categories already exist

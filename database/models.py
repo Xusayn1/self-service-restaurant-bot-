@@ -94,8 +94,8 @@ class Order(Base):
     notes = Column(Text, nullable=True)  # qo'shimcha izoh
 
     user = relationship("User", back_populates="orders", lazy="selectin")
-    table = relationship("Table", foreign_keys=[table_id])
-    items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")
+    table = relationship("Table", foreign_keys=[table_id], lazy="selectin")
+    items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan", lazy="selectin")
 
 
 class OrderItem(Base):
@@ -109,7 +109,7 @@ class OrderItem(Base):
     notes = Column(Text, nullable=True)
 
     order = relationship("Order", back_populates="items")
-    product = relationship("Product")
+    product = relationship("Product", lazy="selectin")
 
 
 class Ingredient(Base):
@@ -123,7 +123,7 @@ class Ingredient(Base):
     created_at = Column(DateTime, server_default=func.now())
     updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now())
 
-    history = relationship("IngredientHistory", back_populates="ingredient", cascade="all, delete-orphan")
+    history = relationship("IngredientHistory", back_populates="ingredient", cascade="all, delete-orphan", lazy="selectin")
 
 
 # ===================== Admin / Kitchen Log (ixtiyoriy) =====================
@@ -148,7 +148,7 @@ class StockHistory(Base):
     change_reason = Column(String(100), nullable=True)  # "manual_edit", "order_checkout", etc.
     created_at = Column(DateTime, server_default=func.now())
 
-    product = relationship("Product")
+    product = relationship("Product", lazy="selectin")
 
 
 class IngredientHistory(Base):

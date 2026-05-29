@@ -61,9 +61,61 @@ async def get_user_by_telegram(session, telegram_id: int):
     return result.scalar_one_or_none()
 
 
+async def get_occupied_tables_set(session) -> set[int]:
+    result = await session.execute(
+        select(Table.table_number).where(Table.is_occupied == True)
+    )
+    return set(result.scalars().all())
+
+
+async def is_table_occupied_by_others(session, table_number: int, user: User | None) -> bool:
+    result = await session.execute(
+        select(Table).where(Table.table_number == table_number).with_for_update()
+    )
+    table = result.scalar_one_or_none()
+    if not table:
+        return False
+    
+    if not table.is_occupied:
+        return False
+        
+    # Check for active orders by others
+    active_order_result = await session.execute(
+        select(Order)
+        .where(
+            Order.table_id == table.id,
+            Order.status.in_(ACTIVE_ORDER_STATUSES)
+        )
+    )
+    active_orders = active_order_result.scalars().all()
+    if active_orders:
+        if not user:
+            return True
+        for order in active_orders:
+            if order.user_id != user.id:
+                return True
+                
+    # Check if another user is assigned to this table
+    if user:
+        other_user_result = await session.execute(
+            select(User).where(User.table_number == table_number, User.id != user.id)
+        )
+        if other_user_result.scalars().first():
+            return True
+            
+        # If no other user and no active orders, but table is occupied (e.g. manually by admin)
+        # then it is occupied for anyone who is not already assigned to it
+        if user.table_number != table_number:
+            return True
+    else:
+        return True
+        
+    return False
+
+
 async def get_or_create_table(session, table_number: int):
     result = await session.execute(
-        select(Table).where(Table.table_number == table_number)
+        select(Table).where(Table.table_number == table_number).with_for_update()
     )
     table = result.scalar_one_or_none()
     if table:
@@ -247,9 +299,11 @@ async def prompt_role_selection(message: Message, state: FSMContext, deep_link_t
 
 async def prompt_table_selection(message: Message, state: FSMContext):
     await state.set_state(Registration.table)
+    async with async_session() as session:
+        occupied = await get_occupied_tables_set(session)
     await message.answer(
         "Iltimos, hozir o'tirgan stol raqamingizni tanlang:",
-        reply_markup=get_table_keyboard(),
+        reply_markup=get_table_keyboard(occupied_table_numbers=occupied),
     )
 
 
@@ -338,6 +392,15 @@ async def cmd_start(message: Message, state: FSMContext, command: CommandObject 
 
         if user and user.role == UserRole.CLIENT.value and user.full_name and user.phone_number:
             if deep_link_table:
+                if await is_table_occupied_by_others(session, deep_link_table, user):
+                    await message.answer(
+                        f"⚠️ Kechirasiz, {deep_link_table}-stol hozirda band! Iltimos, boshqa stolni tanlang."
+                    )
+                    await state.clear()
+                    await state.update_data(existing_user=True, role=UserRole.CLIENT.value)
+                    await prompt_table_selection(message, state)
+                    return
+
                 await assign_user_to_table(session, user, deep_link_table)
                 await session.commit()
                 await state.clear()
@@ -431,6 +494,15 @@ async def proceed_to_table_or_finish(message: Message, state: FSMContext):
     if "table_number" in data:
         table_number = data["table_number"]
         async with async_session() as session:
+            user = await get_user_by_telegram(session, message.from_user.id)
+            if await is_table_occupied_by_others(session, table_number, user):
+                await message.answer(
+                    f"⚠️ Kechirasiz, {table_number}-stol hozirda band! Iltimos, boshqa stolni tanlang."
+                )
+                await state.update_data(table_number=None)
+                await prompt_table_selection(message, state)
+                return
+
             user = await upsert_user_profile(
                 session,
                 message.from_user,
@@ -457,6 +529,15 @@ async def process_table(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
 
     async with async_session() as session:
+        user = await get_user_by_telegram(session, callback.from_user.id)
+        if await is_table_occupied_by_others(session, table_number, user):
+            await callback.answer(f"⚠️ Kechirasiz, {table_number}-stol hozirda band!", show_alert=True)
+            occupied = await get_occupied_tables_set(session)
+            await callback.message.edit_reply_markup(
+                reply_markup=get_table_keyboard(occupied_table_numbers=occupied)
+            )
+            return
+
         if data.get("name") and data.get("phone"):
             user = await upsert_user_profile(
                 session,
@@ -466,7 +547,6 @@ async def process_table(callback: CallbackQuery, state: FSMContext):
                 UserRole.CLIENT.value,
             )
         else:
-            user = await get_user_by_telegram(session, callback.from_user.id)
             if not user:
                 await callback.answer("Avval /start orqali tizimga kiring.", show_alert=True)
                 return
@@ -704,6 +784,15 @@ async def callback_confirm_order(callback: CallbackQuery, state: FSMContext):
             return
 
         table_number = user.table_number
+        if await is_table_occupied_by_others(session, table_number, user):
+            await callback.answer(
+                f"⚠️ Kechirasiz, {table_number}-stol hozirda band! Iltimos, boshqa stolni tanlang.",
+                show_alert=True
+            )
+            user.table_number = None
+            await session.commit()
+            return
+
         table = await get_or_create_table(session, table_number)
 
         order = Order(
@@ -740,12 +829,16 @@ async def callback_confirm_order(callback: CallbackQuery, state: FSMContext):
         table.is_occupied = True
         table.current_order_id = order.id
         await session.commit()
+        await session.refresh(order)
 
     await state.update_data(cart={})
+
+    order_time_str = order.created_at.strftime("%H:%M") if order.created_at else datetime.now().strftime("%H:%M")
 
     success_text = (
         "🎉 *Buyurtmangiz qabul qilindi!*\n\n"
         f"🆔 *Buyurtma raqami:* #{order.id}\n"
+        f"⏱ *Buyurtma vaqti:* {order_time_str}\n"
         f"🪑 *Stol raqami:* {table_number}\n\n"
         f"*Tarkibi:*\n{order_details_text}\n"
         f"💵 *Jami summa: {total_amount:,.0f} so'm*\n\n"
@@ -758,6 +851,7 @@ async def callback_confirm_order(callback: CallbackQuery, state: FSMContext):
 
     admin_alert_text = (
         f"🔔 *YANGI BUYURTMA #{order.id}*\n\n"
+        f"⏱ *Buyurtma vaqti:* {order_time_str}\n"
         f"🪑 *Stol raqami:* {table_number}-stol\n"
         f"👤 *Mijoz:* {user.full_name} ({user.phone_number or 'kiritilmagan'})\n\n"
         f"*Tarkibi:*\n{order_details_text}\n"
@@ -957,6 +1051,8 @@ async def callback_settings_table(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Sozlamalar bo'limi faqat mijozlar uchun.", show_alert=True)
             return
 
+        occupied = await get_occupied_tables_set(session)
+
         await callback.message.edit_text(
             (
                 "🪑 *Stol raqamini o'zgartirish*\n\n"
@@ -964,31 +1060,39 @@ async def callback_settings_table(callback: CallbackQuery, state: FSMContext):
                 "Yangi stol raqamini tanlang:"
             ),
             parse_mode="Markdown",
-            reply_markup=get_table_keyboard(include_back=True),
+            reply_markup=get_table_keyboard(include_back=True, occupied_table_numbers=occupied),
         )
     await callback.answer()
-
-
+ 
+ 
 @router.callback_query(F.data.startswith("table_"))
 async def callback_change_table(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     table_number = int(callback.data.split("_")[1])
-
+ 
     async with async_session() as session:
         user = await get_user_by_telegram(session, callback.from_user.id)
         if not user or user.role != UserRole.CLIENT.value:
             await callback.answer("Sozlamalar bo'limi faqat mijozlar uchun.", show_alert=True)
             return
+ 
+        if await is_table_occupied_by_others(session, table_number, user):
+            await callback.answer(f"⚠️ Kechirasiz, {table_number}-stol hozirda band!", show_alert=True)
+            occupied = await get_occupied_tables_set(session)
+            await callback.message.edit_reply_markup(
+                reply_markup=get_table_keyboard(include_back=True, occupied_table_numbers=occupied)
+            )
+            return
 
         updated_orders_count = await assign_user_to_table(session, user, table_number)
         await session.commit()
-
+ 
         updated_orders_text = ""
         if updated_orders_count:
             updated_orders_text = (
                 f"\n\n{updated_orders_count} ta faol buyurtmangiz uchun ham stol raqami yangilandi."
             )
-
+ 
         await callback.message.edit_text(
             f"✅ *Stol raqami o'zgartirildi!*\n\nYangi stol: {table_number}-sonli stol{updated_orders_text}",
             parse_mode="Markdown",

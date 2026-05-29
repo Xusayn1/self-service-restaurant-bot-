@@ -24,9 +24,11 @@ dp = Dispatcher(storage=storage)
 from handlers.client import router as client_router
 from handlers.admin import router as admin_router
 from handlers.common import router as common_router
+from handlers.table_crud import router as table_crud_router
 
 dp.include_router(client_router)
 dp.include_router(admin_router)
+dp.include_router(table_crud_router)
 dp.include_router(common_router)
 
 

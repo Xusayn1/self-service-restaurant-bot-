@@ -3,7 +3,8 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from sqlalchemy import select
+from sqlalchemy import select, func
+from datetime import datetime
 
 from config import ADMIN_IDS
 from database.database import async_session
@@ -16,6 +17,8 @@ from database.models import (
     OrderStatus,
     Product,
     Table,
+    User,
+    UserRole,
 )
 
 router = Router()
@@ -34,8 +37,27 @@ class AdminStates(StatesGroup):
     add_ingredient_quantity = State()
     edit_ingredient_quantity = State()
 
+    # Table CRUD states
+    add_table_number = State()
+    edit_table_number = State()
 
-def is_admin(user_id: int) -> bool:
+
+class SettingsStates(StatesGroup):
+    add_admin_input = State()
+
+
+async def is_admin(user_id: int) -> bool:
+    if user_id in ADMIN_IDS:
+        return True
+    async with async_session() as session:
+        result = await session.execute(
+            select(User).where(User.telegram_id == user_id)
+        )
+        user = result.scalar_one_or_none()
+        return user is not None and user.role == UserRole.ADMIN.value
+
+
+def is_super_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
 
 
@@ -64,38 +86,53 @@ def ingredient_status_text(ingredient: Ingredient) -> str:
 def get_admin_main_keyboard():
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [InlineKeyboardButton(text="📋 Faol buyurtmalar", callback_data="adm_orders_list")],
+            [InlineKeyboardButton(text="📦 Faol buyurtmalar", callback_data="adm_orders_list")],
+            [InlineKeyboardButton(text="📜 Buyurtmalar tarixi", callback_data="adm_orders_history")],
+            [InlineKeyboardButton(text="👥 Foydalanuvchilar", callback_data="adm_users_list")],
             [InlineKeyboardButton(text="🍽 Menyu boshqaruvi", callback_data="adm_menu_manage")],
             [InlineKeyboardButton(text="📦 Xomashyo ombori", callback_data="adm_stock_manage")],
+            [InlineKeyboardButton(text="🪑 Stol boshqaruvi", callback_data="adm_table_manage")],
+            [InlineKeyboardButton(text="⚙️ Sozlamalar", callback_data="adm_settings")],
             [InlineKeyboardButton(text="❌ Yopish", callback_data="adm_close_panel")],
         ]
     )
 
 
-def get_admin_orders_keyboard(orders):
+def get_admin_orders_keyboard(orders, is_history: bool = False):
     buttons = []
     status_emoji = {
         OrderStatus.PENDING.value: "🟡",
         OrderStatus.COOKING.value: "👩‍🍳",
         OrderStatus.READY.value: "🟢",
+        OrderStatus.SERVED.value: "✅",
+        OrderStatus.CANCELLED.value: "🔴",
     }
 
     for order in orders:
         emoji = status_emoji.get(order.status, "✅")
         table_number = order.table.table_number if order.table else order.table_id
+        
+        if is_history:
+            time_str = order.created_at.strftime("%d.%m.%Y %H:%M") if order.created_at else "Noma'lum"
+            text = f"{emoji} #{order.id} | Stol {table_number} | {time_str} | {order.total_amount:,.0f} so'm"
+        else:
+            time_hm = order.created_at.strftime("%H:%M") if order.created_at else "Noma'lum"
+            text = f"{emoji} #{order.id} | Stol {table_number} | {time_hm} | {order.total_amount:,.0f} so'm"
+
         buttons.append([
             InlineKeyboardButton(
-                text=f"{emoji} #{order.id} | Stol {table_number} | {order.total_amount:,.0f} so'm",
-                callback_data=f"adm_ord_{order.id}",
+                text=text,
+                callback_data=f"adm_ord_{order.id}_{'hist' if is_history else 'act'}",
             )
         ])
 
-    buttons.append([InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm_orders_list")])
+    refresh_callback = "adm_orders_history" if is_history else "adm_orders_list"
+    buttons.append([InlineKeyboardButton(text="🔄 Yangilash", callback_data=refresh_callback)])
     buttons.append([InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="adm_back_main")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
-def get_order_manage_keyboard(order_id, current_status):
+def get_order_manage_keyboard(order_id, current_status, is_history: bool = False):
     buttons = []
 
     if current_status == OrderStatus.PENDING.value:
@@ -105,8 +142,11 @@ def get_order_manage_keyboard(order_id, current_status):
     elif current_status == OrderStatus.READY.value:
         buttons.append([InlineKeyboardButton(text="🍽 Topshirildi", callback_data=f"adm_status_{order_id}_served")])
 
-    buttons.append([InlineKeyboardButton(text="🔴 Bekor qilish", callback_data=f"adm_status_{order_id}_cancelled")])
-    buttons.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data="adm_orders_list")])
+    if current_status in [OrderStatus.PENDING.value, OrderStatus.COOKING.value]:
+        buttons.append([InlineKeyboardButton(text="🔴 Bekor qilish", callback_data=f"adm_status_{order_id}_cancelled")])
+
+    back_callback = "adm_orders_history" if is_history else "adm_orders_list"
+    buttons.append([InlineKeyboardButton(text="⬅️ Orqaga", callback_data=back_callback)])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
@@ -170,7 +210,7 @@ def get_ingredient_manage_keyboard(ingredient_id):
 @router.message(Command("admin"))
 @router.message(F.text == "🛠 Admin panel")
 async def cmd_admin(message: Message, state: FSMContext):
-    if not is_admin(message.from_user.id):
+    if not await is_admin(message.from_user.id):
         await message.answer("⚠️ Kechirasiz, siz bu bo'limga kira olmaysiz.")
         return
 
@@ -184,7 +224,7 @@ async def cmd_admin(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "adm_back_main")
 async def callback_back_main(callback: CallbackQuery, state: FSMContext):
-    if not is_admin(callback.from_user.id):
+    if not await is_admin(callback.from_user.id):
         await callback.answer("Ruxsat berilmagan!", show_alert=True)
         return
 
@@ -206,7 +246,7 @@ async def callback_close_panel(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "adm_orders_list")
 async def callback_adm_orders_list(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
+    if not await is_admin(callback.from_user.id):
         await callback.answer("Ruxsat berilmagan!", show_alert=True)
         return
 
@@ -216,7 +256,6 @@ async def callback_adm_orders_list(callback: CallbackQuery):
             .where(Order.status.in_([
                 OrderStatus.PENDING.value,
                 OrderStatus.COOKING.value,
-                OrderStatus.READY.value,
             ]))
             .order_by(Order.created_at.asc())
         )).scalars().all()
@@ -237,18 +276,57 @@ async def callback_adm_orders_list(callback: CallbackQuery):
         await callback.message.edit_text(
             "📋 *Faol buyurtmalar ro'yxati:*",
             parse_mode="Markdown",
-            reply_markup=get_admin_orders_keyboard(orders),
+            reply_markup=get_admin_orders_keyboard(orders, is_history=False),
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "adm_orders_history")
+async def callback_adm_orders_history(callback: CallbackQuery):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+
+    async with async_session() as session:
+        orders = (await session.execute(
+            select(Order)
+            .where(Order.status.in_([
+                OrderStatus.READY.value,
+                OrderStatus.SERVED.value,
+                OrderStatus.CANCELLED.value,
+            ]))
+            .order_by(Order.created_at.desc())
+        )).scalars().all()
+
+        if not orders:
+            await callback.message.edit_text(
+                "📜 Hozirda buyurtmalar tarixi bo'sh.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[
+                        [InlineKeyboardButton(text="🔄 Yangilash", callback_data="adm_orders_history")],
+                        [InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="adm_back_main")],
+                    ]
+                ),
+            )
+            await callback.answer()
+            return
+
+        await callback.message.edit_text(
+            "📜 *Buyurtmalar tarixi:*",
+            parse_mode="Markdown",
+            reply_markup=get_admin_orders_keyboard(orders, is_history=True),
         )
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("adm_ord_"))
 async def callback_adm_order_detail(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
+    if not await is_admin(callback.from_user.id):
         await callback.answer("Ruxsat berilmagan!", show_alert=True)
         return
 
-    order_id = int(callback.data.split("_")[2])
+    parts = callback.data.split("_")
+    order_id = int(parts[2])
 
     async with async_session() as session:
         order = await session.get(Order, order_id)
@@ -278,9 +356,13 @@ async def callback_adm_order_detail(callback: CallbackQuery):
         user = order.user if order.user else None
         client_name = user.full_name if user else "Noma'lum"
         client_phone = user.phone_number if user else "Noma'lum"
+        formatted_time = order.created_at.strftime("%d.%m.%Y %H:%M") if order.created_at else "Noma'lum"
+        
+        is_history = order.status in [OrderStatus.READY.value, OrderStatus.SERVED.value, OrderStatus.CANCELLED.value]
 
         text = (
             f"🆔 *Buyurtma #{order.id}*\n"
+            f"⏱ *Buyurtma vaqti:* {formatted_time}\n"
             f"👤 *Mijoz:* {client_name} ({client_phone})\n"
             f"🪑 *Stol:* {table_num}\n"
             f"⚙️ *Status:* {status_desc}\n\n"
@@ -291,14 +373,14 @@ async def callback_adm_order_detail(callback: CallbackQuery):
         await callback.message.edit_text(
             text,
             parse_mode="Markdown",
-            reply_markup=get_order_manage_keyboard(order.id, order.status),
+            reply_markup=get_order_manage_keyboard(order.id, order.status, is_history),
         )
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("adm_status_"))
 async def callback_adm_status(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
+    if not await is_admin(callback.from_user.id):
         await callback.answer("Ruxsat berilmagan!", show_alert=True)
         return
 
@@ -313,12 +395,14 @@ async def callback_adm_status(callback: CallbackQuery):
             return
 
         order.status = new_status
+        table_freed = False
 
-        if new_status in [OrderStatus.SERVED.value, OrderStatus.CANCELLED.value]:
+        if new_status in [OrderStatus.READY.value, OrderStatus.SERVED.value, OrderStatus.CANCELLED.value]:
             table = await session.get(Table, order.table_id)
             if table:
                 table.is_occupied = False
                 table.current_order_id = None
+                table_freed = True
 
         await session.commit()
 
@@ -341,13 +425,21 @@ async def callback_adm_status(callback: CallbackQuery):
             user_id = order.user.telegram_id if order.user else "unknown"
             print(f"⚠️ Failed to notify user {user_id}: {exc}")
 
-    await callback.answer("Status o'zgartirildi!", show_alert=True)
-    await callback_adm_orders_list(callback)
+    # Provide feedback to admin
+    confirmation_msg = "✅ Status o'zgartirildi!"
+    if table_freed:
+        confirmation_msg += " 🟢 Stol bo'sh qilindi!"
+    
+    await callback.answer(confirmation_msg, show_alert=True)
+    if new_status == OrderStatus.SERVED.value:
+        await callback_adm_orders_history(callback)
+    else:
+        await callback_adm_orders_list(callback)
 
 
 @router.callback_query(F.data == "adm_menu_manage")
 async def callback_menu_manage(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
+    if not await is_admin(callback.from_user.id):
         await callback.answer("Ruxsat berilmagan!", show_alert=True)
         return
 
@@ -543,7 +635,7 @@ async def callback_del_prod(callback: CallbackQuery):
 
 @router.callback_query(F.data == "adm_stock_manage")
 async def callback_stock_manage(callback: CallbackQuery):
-    if not is_admin(callback.from_user.id):
+    if not await is_admin(callback.from_user.id):
         await callback.answer("Ruxsat berilmagan!", show_alert=True)
         return
 
@@ -574,7 +666,7 @@ async def callback_stock_manage(callback: CallbackQuery):
 async def callback_add_ingredient(callback: CallbackQuery, state: FSMContext):
     await state.set_state(AdminStates.add_ingredient_name)
     await callback.message.edit_text(
-        "📝 *Yangi xomashyo qo'shish*\nMasalan: `Mol go'shti`, `Bodring`, `Pomidor`",
+        "📝 *Yangi xomashyo qo'shish*\n\nXomashyo nomini yuboring.\nMasalan: `Mol go'shti`, `Bodring`, `Pomidor`",
         parse_mode="Markdown",
     )
     await callback.answer()
@@ -584,43 +676,46 @@ async def callback_add_ingredient(callback: CallbackQuery, state: FSMContext):
 async def process_add_ingredient_name(message: Message, state: FSMContext):
     name = message.text.strip()
     if len(name) < 2:
-        await message.answer("Nom juda qisqa. Qayta yuboring:")
+        await message.answer("❌ Nom juda qisqa. Qayta yuboring:")
         return
 
     await state.update_data(ingredient_name=name)
     await state.set_state(AdminStates.add_ingredient_unit)
-    await message.answer("Birligini yuboring. Masalan: kg, l, dona")
+    await message.answer("📏 Birligini yuboring.\nMasalan: kg, l, dona, pcs")
 
 
 @router.message(AdminStates.add_ingredient_unit)
 async def process_add_ingredient_unit(message: Message, state: FSMContext):
     unit = message.text.strip()
     if len(unit) < 1 or len(unit) > 20:
-        await message.answer("Birlik noto'g'ri. Masalan: kg, l, dona")
+        await message.answer("❌ Birlik noto'g'ri. Masalan: kg, l, dona")
         return
 
     await state.update_data(ingredient_unit=unit)
     await state.set_state(AdminStates.add_ingredient_quantity)
-    await message.answer("Boshlang'ich miqdorni yuboring. Masalan: 3 yoki 4.5")
+    await message.answer("📦 Boshlang'ich miqdorni yuboring.\nMasalan: 3 yoki 4.5")
 
 
 @router.message(AdminStates.add_ingredient_quantity)
 async def process_add_ingredient_quantity(message: Message, state: FSMContext):
     quantity = parse_quantity(message.text.strip())
     if quantity is None:
-        await message.answer("Miqdor noto'g'ri. Musbat son kiriting. Masalan: 3 yoki 4.5")
+        await message.answer("❌ Miqdor noto'g'ri. Musbat son kiriting. Masalan: 3 yoki 4.5")
         return
 
     data = await state.get_data()
+    name = data.get("ingredient_name")
+    unit = data.get("ingredient_unit")
+    
     async with async_session() as session:
         existing = (await session.execute(
-            select(Ingredient).where(Ingredient.name == data["ingredient_name"])
+            select(Ingredient).where(Ingredient.name == name)
         )).scalar_one_or_none()
 
         if existing:
             old_quantity = existing.quantity
             was_inactive = not existing.is_active
-            existing.unit = data["ingredient_unit"]
+            existing.unit = unit
             existing.quantity = quantity
             existing.is_active = True
             ingredient = existing
@@ -633,8 +728,8 @@ async def process_add_ingredient_quantity(message: Message, state: FSMContext):
             ))
         else:
             ingredient = Ingredient(
-                name=data["ingredient_name"],
-                unit=data["ingredient_unit"],
+                name=name,
+                unit=unit,
                 quantity=quantity,
                 is_active=True,
             )
@@ -651,7 +746,8 @@ async def process_add_ingredient_quantity(message: Message, state: FSMContext):
 
     await state.clear()
     await message.answer(
-        f"✅ {ingredient.name} omborga qo'shildi: {format_quantity(quantity)} {ingredient.unit}",
+        f"✅ *{ingredient.name}* omborga qo'shildi: {format_quantity(quantity)} {unit}",
+        parse_mode="Markdown",
         reply_markup=get_admin_main_keyboard(),
     )
 
@@ -760,3 +856,282 @@ async def callback_delete_ingredient(callback: CallbackQuery):
 
     await callback.answer(f"{name} ombordan o'chirildi.", show_alert=True)
     await callback_stock_manage(callback)
+
+
+@router.callback_query(F.data == "adm_settings")
+async def callback_adm_settings(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("⚠️ Bu bo'limga faqat Katta admin (Super Admin) kira oladi!", show_alert=True)
+        return
+
+    async with async_session() as session:
+        assistant_admins = (await session.execute(
+            select(User).where(User.role == UserRole.ADMIN.value, User.telegram_id.notin_(ADMIN_IDS))
+        )).scalars().all()
+
+        text = (
+            "⚙️ *Tizim sozlamalari va Adminlarni boshqarish*\n\n"
+            f"👑 *Katta admin (Super Admin):* Siz\n\n"
+            "🛠 *Yordamchi adminlar (Assistant Admins):*\n"
+        )
+        if assistant_admins:
+            for idx, adm in enumerate(assistant_admins, 1):
+                text += f"{idx}. {adm.full_name} (@{adm.username or '—'}) | ID: `{adm.telegram_id}`\n"
+        else:
+            text += "_Yordamchi adminlar yo'q._\n"
+
+        buttons = [
+            [
+                InlineKeyboardButton(text="➕ Admin qo'shish", callback_data="adm_add_admin_start"),
+                InlineKeyboardButton(text="❌ Adminlikdan olish", callback_data="adm_remove_admin_list")
+            ],
+            [InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="adm_back_main")]
+        ]
+
+        await callback.message.edit_text(
+            text,
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "adm_add_admin_start")
+async def callback_add_admin_start(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+
+    await state.set_state(SettingsStates.add_admin_input)
+    await callback.message.edit_text(
+        "➕ *Yangi yordamchi admin qo'shish*\n\n"
+        "Iltimos, foydalanuvchining **Telegram User ID** sini (masalan: `12345678`) "
+        "yoki **Username**ini (masalan: `username` yoki `@username`) yuboring:\n\n"
+        "⚠️ Eslatma: Foydalanuvchi avval botdan ro'yxatdan o'tgan bo'lishi shart.",
+        parse_mode="Markdown"
+    )
+    await callback.answer()
+
+
+@router.message(SettingsStates.add_admin_input)
+async def process_add_admin_input(message: Message, state: FSMContext):
+    if not is_super_admin(message.from_user.id):
+        await message.answer("⚠️ Bu amal faqat Katta admin uchun ruxsat etilgan.")
+        await state.clear()
+        return
+
+    input_text = message.text.strip()
+    query_by_id = None
+    query_by_username = None
+
+    if input_text.isdigit():
+        query_by_id = int(input_text)
+    else:
+        query_by_username = input_text.lstrip("@").lower()
+
+    async with async_session() as session:
+        if query_by_id:
+            result = await session.execute(
+                select(User).where(User.telegram_id == query_by_id)
+            )
+        else:
+            result = await session.execute(
+                select(User).where(func.lower(User.username) == query_by_username)
+            )
+        
+        target_user = result.scalar_one_or_none()
+
+        if not target_user:
+            await message.answer(
+                f"❌ Afsuski, {input_text} topilmadi yoki adminlikka tayinlab bo'lmadi. U avval botdan ro'yxatdan o'tgan bo'lishi shart.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text="⬅️ Sozlamalarga qaytish", callback_data="adm_settings")]]
+                )
+            )
+            await state.clear()
+            return
+
+        if target_user.telegram_id in ADMIN_IDS:
+            await message.answer("⚠️ Ushbu foydalanuvchi allaqachon Katta admin (Super Admin) hisoblanadi.")
+            await state.clear()
+            return
+
+        target_user.role = UserRole.ADMIN.value
+        await session.commit()
+        
+        try:
+            await message.bot.send_message(
+                chat_id=target_user.telegram_id,
+                text="🎉 Tabriklaymiz! Siz ushbu botga **Yordamchi admin** (Assistant Admin) etib tayinlandingiz.",
+                parse_mode="Markdown"
+            )
+        except Exception:
+            pass
+
+        username_str = f"@{target_user.username}" if target_user.username else f"ID: {target_user.telegram_id}"
+        await message.answer(
+            f"✅ {username_str} (ID: {target_user.telegram_id}) muvaffaqiyatli adminlikka tayinlandi!",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[[InlineKeyboardButton(text="⚙️ Sozlamalarga qaytish", callback_data="adm_settings")]]
+            )
+        )
+    await state.clear()
+
+
+@router.callback_query(F.data == "adm_remove_admin_list")
+async def callback_remove_admin_list(callback: CallbackQuery):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+
+    async with async_session() as session:
+        assistant_admins = (await session.execute(
+            select(User).where(User.role == UserRole.ADMIN.value, User.telegram_id.notin_(ADMIN_IDS))
+        )).scalars().all()
+
+        if not assistant_admins:
+            await callback.message.edit_text(
+                "❌ Hozirda yordamchi adminlar yo'q.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text="⚙️ Sozlamalarga qaytish", callback_data="adm_settings")]]
+                )
+            )
+            await callback.answer()
+            return
+
+        buttons = []
+        for adm in assistant_admins:
+            buttons.append([
+                InlineKeyboardButton(
+                    text=f"❌ {adm.full_name} (@{adm.username or '—'})",
+                    callback_data=f"adm_demote_{adm.id}"
+                )
+            ])
+        
+        buttons.append([InlineKeyboardButton(text="⬅️ Sozlamalarga qaytish", callback_data="adm_settings")])
+
+        await callback.message.edit_text(
+            "❌ *Adminlikdan olmoqchi bo'lgan yordamchini tanlang:*",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("adm_demote_"))
+async def callback_demote_admin(callback: CallbackQuery, state: FSMContext):
+    if not is_super_admin(callback.from_user.id):
+        await callback.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+
+    target_id = int(callback.data.split("_")[2])
+
+    async with async_session() as session:
+        target_user = await session.get(User, target_id)
+        if not target_user:
+            await callback.answer("Foydalanuvchi topilmadi!", show_alert=True)
+            return
+
+        target_user.role = UserRole.CLIENT.value
+        await session.commit()
+
+        try:
+            await callback.bot.send_message(
+                chat_id=target_user.telegram_id,
+                text="⚠️ Sizning adminlik huquqlaringiz bekor qilindi.",
+                parse_mode="Markdown"
+            )
+        except Exception:
+            pass
+
+        await callback.answer(f"{target_user.full_name} adminlikdan olindi!", show_alert=True)
+        await callback_adm_settings(callback, state)
+
+
+@router.callback_query(F.data == "adm_users_list")
+async def callback_adm_users_list(callback: CallbackQuery):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+
+    async with async_session() as session:
+        users = (await session.execute(
+            select(User)
+            .where(User.role == UserRole.CLIENT.value)
+            .order_by(User.created_at.desc())
+        )).scalars().all()
+
+        if not users:
+            await callback.message.edit_text(
+                "👥 Hozirda ro'yxatdan o'tgan foydalanuvchilar yo'q.",
+                reply_markup=InlineKeyboardMarkup(
+                    inline_keyboard=[[InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="adm_back_main")]]
+                ),
+            )
+            await callback.answer()
+            return
+
+        buttons = []
+        for user in users:
+            role_indicator = " [Admin]" if user.role == UserRole.ADMIN.value else ""
+            buttons.append([
+                InlineKeyboardButton(
+                    text=f"{user.full_name} | @{user.username or '—'}{role_indicator}",
+                    callback_data=f"adm_user_view_{user.id}"
+                )
+            ])
+        
+        buttons.append([InlineKeyboardButton(text="⬅️ Bosh menyu", callback_data="adm_back_main")])
+        
+        await callback.message.edit_text(
+            "👥 *Mijozlar ro'yxati:*",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("adm_user_view_"))
+async def callback_adm_user_view(callback: CallbackQuery):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("Ruxsat berilmagan!", show_alert=True)
+        return
+
+    user_id = int(callback.data.split("_")[3])
+
+    async with async_session() as session:
+        user = await session.get(User, user_id)
+        if not user:
+            await callback.answer("Foydalanuvchi topilmadi!", show_alert=True)
+            return
+
+        orders_count_result = await session.execute(
+            select(func.count(Order.id)).where(Order.user_id == user.id)
+        )
+        orders_count = orders_count_result.scalar() or 0
+
+        reg_date = user.created_at.strftime("%d.%m.%Y %H:%M") if user.created_at else "Noma'lum"
+
+        text = (
+            f"👥 *Foydalanuvchi ma'lumotlari:*\n\n"
+            f"👤 *Foydalanuvchi ismi:* {user.full_name}\n"
+            f"🆔 *Telegram User ID:* `{user.telegram_id}`\n"
+            f"🌐 *Username:* @{user.username or '—'}\n"
+            f"📱 *Telefon raqami:* {user.phone_number or '—'}\n"
+            f"📅 *Ro'yxatdan o'tgan sana:* {reg_date}\n"
+            f"🛍 *Jami buyurtmalar soni:* {orders_count} ta\n"
+            f"🪑 *Joriy band qilgan stoli:* {user.table_number or 'Yo\'q'}\n"
+            f"🔑 *Roli:* {user.role}"
+        )
+
+        await callback.message.edit_text(
+            text,
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [InlineKeyboardButton(text="⬅️ Orqaga", callback_data="adm_users_list")]
+                ]
+            )
+        )
+    await callback.answer()
