@@ -180,21 +180,75 @@ async def seed_data(session: AsyncSession):
     # Create Products
     products = [
         # Fast Food
-        Product(name="Cheeseburger", description="Mol go'shti kotleti, pishloq, bodring va maxsus sous", price=25000.0, category_id=cats[0].id),
-        Product(name="Pepperoni Pizza", description="Pepperoni kolbasasi, motsarella pishlog'i va tomat sousi", price=65000.0, category_id=cats[0].id),
-        Product(name="Kartoshka Fri", description="Qarsillaydigan kartoshka fri", price=12000.0, category_id=cats[0].id),
+        Product(
+            name="Cheeseburger",
+            description="Mol go'shti kotleti, pishloq, bodring va maxsus sous",
+            price=25000.0,
+            category_id=cats[0].id,
+            image_url="https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=400"
+        ),
+        Product(
+            name="Pepperoni Pizza",
+            description="Pepperoni kolbasasi, motsarella pishlog'i va tomat sousi",
+            price=65000.0,
+            category_id=cats[0].id,
+            image_url="https://images.unsplash.com/photo-1628840042765-356cda07504e?w=400"
+        ),
+        Product(
+            name="Kartoshka Fri",
+            description="Qarsillaydigan kartoshka fri",
+            price=12000.0,
+            category_id=cats[0].id,
+            image_url="https://images.unsplash.com/photo-1573080496219-bb080dd4f877?w=400"
+        ),
 
         # Milliy Taomlar
-        Product(name="To'y Oshi", description="Toshkentcha maxsus osh, go'sht va qazi bilan", price=35000.0, category_id=cats[1].id),
-        Product(name="Qozon Kabob", description="Yumshoq qo'y go'shti va qovurilgan kartoshka", price=45000.0, category_id=cats[1].id),
+        Product(
+            name="To'y Oshi",
+            description="Toshkentcha maxsus osh, go'sht va qazi bilan",
+            price=35000.0,
+            category_id=cats[1].id,
+            image_url="https://images.unsplash.com/photo-1633945274405-b6c8069047b0?w=400"
+        ),
+        Product(
+            name="Qozon Kabob",
+            description="Yumshoq qo'y go'shti va qovurilgan kartoshka",
+            price=45000.0,
+            category_id=cats[1].id,
+            image_url="https://images.unsplash.com/photo-1603048588665-791ca8aea617?w=400"
+        ),
 
         # Ichimliklar
-        Product(name="Coca-Cola 0.5L", description="Salqin Coca-Cola", price=8000.0, category_id=cats[2].id),
-        Product(name="Ko'k Choy", description="Limonli issiq ko'k choy", price=5000.0, category_id=cats[2].id),
+        Product(
+            name="Coca-Cola 0.5L",
+            description="Salqin Coca-Cola",
+            price=8000.0,
+            category_id=cats[2].id,
+            image_url="https://images.unsplash.com/photo-1622483767028-3f66f32aef97?w=400"
+        ),
+        Product(
+            name="Ko'k Choy",
+            description="Limonli issiq ko'k choy",
+            price=5000.0,
+            category_id=cats[2].id,
+            image_url="https://images.unsplash.com/photo-1576092768241-dec231879fc3?w=400"
+        ),
 
         # Shirinliklar
-        Product(name="Medovik", description="Asalli klassik medovik torti", price=18000.0, category_id=cats[3].id),
-        Product(name="Muzqaymoq", description="Shokoladli va vanilli muzqaymoq", price=12000.0, category_id=cats[3].id)
+        Product(
+            name="Medovik",
+            description="Asalli klassik medovik torti",
+            price=18000.0,
+            category_id=cats[3].id,
+            image_url="https://images.unsplash.com/photo-1606313564200-e75d5e30476c?w=400"
+        ),
+        Product(
+            name="Muzqaymoq",
+            description="Shokoladli va vanilli muzqaymoq",
+            price=12000.0,
+            category_id=cats[3].id,
+            image_url="https://images.unsplash.com/photo-1501443762994-82bd5dace89a?w=400"
+        )
     ]
     session.add_all(products)
     await session.commit()

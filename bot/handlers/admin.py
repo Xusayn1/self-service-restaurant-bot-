@@ -31,6 +31,7 @@ class AdminStates(StatesGroup):
     add_product_name = State()
     add_product_desc = State()
     add_product_price = State()
+    add_product_image = State()
 
     add_ingredient_name = State()
     add_ingredient_unit = State()
@@ -599,12 +600,26 @@ async def process_add_prod_price(message: Message, state: FSMContext):
         await message.answer("Noto'g'ri narx. Musbat son kiriting:")
         return
 
+    await state.update_data(price=price)
+    await state.set_state(AdminStates.add_product_image)
+    await message.answer("📸 Iltimos, mahsulot rasmini yuboring (rasm yuborish majburiy):")
+
+
+@router.message(AdminStates.add_product_image)
+async def process_add_prod_image(message: Message, state: FSMContext):
+    if not message.photo:
+        await message.answer("⚠️ Rasm yuborish majburiy. Iltimos, mahsulot rasmini yuboring:")
+        return
+
+    photo_file_id = message.photo[-1].file_id
+
     data = await state.get_data()
     async with async_session() as session:
         session.add(Product(
             name=data["name"],
             description=data["desc"],
-            price=price,
+            price=data["price"],
+            image_url=photo_file_id,
             stock_quantity=0,
             category_id=data["category_id"],
             is_available=True,

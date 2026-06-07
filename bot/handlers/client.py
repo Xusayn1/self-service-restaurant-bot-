@@ -320,20 +320,28 @@ async def render_category_view(target_message, state: FSMContext, category_id: i
             categories = (await session.execute(
                 select(Category).where(Category.is_active == True)
             )).scalars().all()
-            await target_message.edit_text(
-                f"ℹ️ {category.name if category else 'Bu bo‘lim'} bo'limida hozircha mahsulotlar yo'q.",
-                reply_markup=get_categories_keyboard(categories),
-            )
-            return
-
-        await target_message.edit_text(
-            (
+            text = f"ℹ️ {category.name if category else 'Bu bo‘lim'} bo'limida hozircha mahsulotlar yo'q."
+            reply_markup = get_categories_keyboard(categories)
+        else:
+            text = (
                 f"🛒 *{category.name}* ruknidagi mahsulotlar:\n\n"
                 "Kerakli mahsulot sonini `➖` va `➕` bilan boshqaring yoki nomini bosib batafsil ko'ring."
-            ),
-            parse_mode="Markdown",
-            reply_markup=get_products_keyboard(products, cart),
-        )
+            )
+            reply_markup = get_products_keyboard(products, cart)
+
+        if target_message.photo:
+            await target_message.delete()
+            await target_message.answer(
+                text,
+                parse_mode="Markdown",
+                reply_markup=reply_markup,
+            )
+        else:
+            await target_message.edit_text(
+                text,
+                parse_mode="Markdown",
+                reply_markup=reply_markup,
+            )
 
 
 async def render_product_detail_view(target_message, state: FSMContext, product_id: int):
@@ -351,12 +359,37 @@ async def render_product_detail_view(target_message, state: FSMContext, product_
             f"💰 Narxi: {product.price:,.0f} so'm\n"
             f"🛒 Savatchada: {quantity} ta"
         )
+        reply_markup = get_product_detail_keyboard(product.id, product.category_id, quantity)
 
-        await target_message.edit_text(
-            text,
-            parse_mode="Markdown",
-            reply_markup=get_product_detail_keyboard(product.id, product.category_id, quantity),
-        )
+        if product.image_url:
+            if target_message.photo:
+                await target_message.edit_caption(
+                    caption=text,
+                    parse_mode="Markdown",
+                    reply_markup=reply_markup,
+                )
+            else:
+                await target_message.delete()
+                await target_message.answer_photo(
+                    photo=product.image_url,
+                    caption=text,
+                    parse_mode="Markdown",
+                    reply_markup=reply_markup,
+                )
+        else:
+            if target_message.photo:
+                await target_message.delete()
+                await target_message.answer(
+                    text,
+                    parse_mode="Markdown",
+                    reply_markup=reply_markup,
+                )
+            else:
+                await target_message.edit_text(
+                    text,
+                    parse_mode="Markdown",
+                    reply_markup=reply_markup,
+                )
         return True
 
 
@@ -735,11 +768,19 @@ async def show_cart_handler(event, state: FSMContext):
     text += f"\n💵 *Jami summa: {total_amount:,.0f} so'm*"
 
     if is_callback:
-        await event.message.edit_text(
-            text,
-            parse_mode="Markdown",
-            reply_markup=get_cart_keyboard(cart_items),
-        )
+        if event.message.photo:
+            await event.message.delete()
+            await event.message.answer(
+                text,
+                parse_mode="Markdown",
+                reply_markup=get_cart_keyboard(cart_items),
+            )
+        else:
+            await event.message.edit_text(
+                text,
+                parse_mode="Markdown",
+                reply_markup=get_cart_keyboard(cart_items),
+            )
         await event.answer()
     else:
         await message.answer(
